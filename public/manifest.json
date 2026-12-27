@@ -1,0 +1,16 @@
+{
+  "name": "Tutorial Gambit — Grandmaster Chess Academy",
+  "short_name": "Tutorial Gambit",
+  "description": "Belajar 26 Gambit & Trap Catur, Sekolah Pin & Taktik, Penasihat Strategi, dan Konter Grandmaster.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
