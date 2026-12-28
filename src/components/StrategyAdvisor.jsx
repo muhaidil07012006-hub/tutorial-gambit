@@ -13,6 +13,9 @@ import {
   Bot,
   Target,
   Shield,
+  AlertTriangle,
+  ShieldCheck,
+  Eye,
 } from 'lucide-react';
 import { GAMBITS } from '../data/gambits.js';
 import { detectOpeningAndGambit } from '../engine/gambitDetector.js';
@@ -526,6 +529,32 @@ export function StrategyAdvisor({
                     `Saat ini giliran ${turnLabel}. Gunakan rekomendasi Gambit dan 3 langkah terkuat GM di bawah untuk merencanakan seranganmu!`}
               </p>
             </>
+          )}
+
+          {lastMoveInfo?.anticipation && (
+            <div className="anticipation-stack" style={{ marginTop: 11 }}>
+              <div className="anticipation-warn-box">
+                <div className="anticipation-title warn">
+                  <AlertTriangle size={14} /> Antisipasi Pergerakan Lawan
+                </div>
+                <div>{lastMoveInfo.anticipation.anticipationText}</div>
+              </div>
+              <div className="anticipation-solve-box">
+                <div className="anticipation-title solve">
+                  <ShieldCheck size={14} /> Cara Mengatasi Antisipasinya
+                </div>
+                <div>{lastMoveInfo.anticipation.counterText}</div>
+              </div>
+              {lastMoveInfo.anticipation.arrows?.length > 0 && (
+                <button
+                  type="button"
+                  className="anticipation-arrow-btn"
+                  onClick={() => setPreviewArrows(lastMoveInfo.anticipation.arrows)}
+                >
+                  <Eye size={13} /> Tunjukkan Panah Antisipasi &amp; Solusi di Papan
+                </button>
+              )}
+            </div>
           )}
         </div>
 

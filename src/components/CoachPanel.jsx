@@ -9,6 +9,8 @@ import {
   Lightbulb,
   Volume2,
   VolumeX,
+  ShieldCheck,
+  Eye,
 } from 'lucide-react';
 
 export function CoachPanel({
@@ -28,6 +30,7 @@ export function CoachPanel({
   playerColor,
   isVoiceSpeaking,
   onSpeakActiveExplanation,
+  onPreviewAnticipationArrows,
 }) {
   const gambit = detection?.gambit;
   const opening = detection?.opening;
@@ -178,6 +181,34 @@ export function CoachPanel({
             <div className="coach-headline">{activeExplanation.headline}</div>
             <div className="coach-move-sub">{activeExplanation.moveLabel}</div>
             <div className="coach-purpose-box">{activeExplanation.purpose}</div>
+
+            {activeExplanation.anticipation && (
+              <div className="anticipation-stack">
+                <div className="anticipation-warn-box">
+                  <div className="anticipation-title warn">
+                    <AlertTriangle size={14} /> Antisipasi Pergerakan Lawan
+                  </div>
+                  <div>{activeExplanation.anticipation.anticipationText}</div>
+                </div>
+
+                <div className="anticipation-solve-box">
+                  <div className="anticipation-title solve">
+                    <ShieldCheck size={14} /> Cara Mengatasi Antisipasinya
+                  </div>
+                  <div>{activeExplanation.anticipation.counterText}</div>
+                </div>
+
+                {activeExplanation.anticipation.arrows?.length > 0 && onPreviewAnticipationArrows && (
+                  <button
+                    type="button"
+                    className="anticipation-arrow-btn"
+                    onClick={() => onPreviewAnticipationArrows(activeExplanation.anticipation.arrows)}
+                  >
+                    <Eye size={13} /> Tunjukkan Panah Antisipasi (Merah) &amp; Solusi (Hijau) di Papan
+                  </button>
+                )}
+              </div>
+            )}
 
             {activeExplanation.tactics && activeExplanation.tactics.length > 0 && (
               <div className="tactic-tags-row">

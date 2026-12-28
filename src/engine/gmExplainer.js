@@ -1,5 +1,5 @@
 import { Chess } from 'chess.js';
-import { PIECE_NAMES_ID, PIECE_VALUES, PHASE_FORMULAS } from '../data/gambits.js';
+import { PIECE_NAMES_ID, PIECE_VALUES, PHASE_FORMULAS, GAMBITS } from '../data/gambits.js';
 import { getExactBookMoveExplanation } from './gambitDetector.js';
 
 const CENTER_SQUARES = new Set(['d4', 'd5', 'e4', 'e5']);
@@ -290,6 +290,358 @@ export function gradePlayerMove({
 }
 
 /**
+ * Mencari 1-2 langkah lanjutan dari buku Gambit untuk memberi antisipasi & cara mengatasinya secara akurat.
+ */
+function findBookLookahead(sanHistoryAfter, preferredGambitId = null, preferredLineId = null) {
+  if (!sanHistoryAfter || sanHistoryAfter.length === 0) return null;
+  const ply = sanHistoryAfter.length;
+
+  const orderedGambits = preferredGambitId
+    ? [
+        ...GAMBITS.filter((g) => g.id === preferredGambitId),
+        ...GAMBITS.filter((g) => g.id !== preferredGambitId),
+      ]
+    : GAMBITS;
+
+  for (const gambit of orderedGambits) {
+    const orderedLines =
+      gambit.id === preferredGambitId && preferredLineId
+        ? [
+            ...gambit.lines.filter((l) => l.id === preferredLineId),
+            ...gambit.lines.filter((l) => l.id !== preferredLineId),
+          ]
+        : gambit.lines;
+
+    for (const line of orderedLines) {
+      if (ply < line.moves.length) {
+        const match = sanHistoryAfter.every((san, idx) => line.moves[idx].san === san);
+        if (match) {
+          return {
+            gambit,
+            line,
+            next1: line.moves[ply] || null,
+            next2: line.moves[ply + 1] || null,
+          };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Menganalisis secara nyata: (1) Antisipasi pergerakan lawan berikutnya (ancaman / rencana lawan),
+ * dan (2) Cara mengatasi antisipasi tersebut (langkah balasan konkret + alasannya),
+ * baik dari Buku Gambit maupun analisis papan langsung (Opening -> Middlegame -> Endgame)!
+ */
+export function buildAnticipationGuide({
+  chessAfter,
+  moveObj,
+  sanHistoryAfter,
+  isGmMove,
+  preferredGambitId = null,
+  preferredLineId = null,
+  engineBestReplySan = null,
+}) {
+  if (chessAfter.isGameOver()) return null;
+
+  const fenAfter = chessAfter.fen();
+  const moverColor = moveObj.color; // warna yang baru saja melangkah
+  const moverSide = moverColor === 'w' ? 'Putih' : 'Hitam';
+  const nextColor = chessAfter.turn(); // warna yang sekarang giliran melangkah
+  const nextSide = nextColor === 'w' ? 'Putih' : 'Hitam';
+
+  const legalMovesNext = chessAfter.moves({ verbose: true });
+  if (legalMovesNext.length === 0) return null;
+
+  // --- A. CEK ANCAMAN LANGSUNG DARI LANGKAH YANG BARU SAJA TERJADI ---
+  // (Apa yang terjadi jika giliran lawan tidak merespons ancaman kita?)
+  const immediateThreats = [];
+  if (chessAfter.isCheck()) {
+    immediateThreats.push({
+      type: 'check',
+      text: `${moverSide} sedang memberi SKAK langsung ke Raja ${nextSide}!`,
+      arrow: { from: moveObj.to, to: moveObj.to, color: 'red' },
+    });
+  } else {
+    // Simulasi jika moverColor boleh jalan lagi untuk mendeteksi ancaman nyata (makan gratis / skakmat)
+    const fenSwap = fenAfter.split(' ');
+    fenSwap[1] = moverColor;
+    fenSwap[3] = '-';
+    try {
+      const threatSim = new Chess(fenSwap.join(' '));
+      const moverFollowUps = threatSim.moves({ verbose: true });
+      let bestThreat = null;
+      let bestThreatScore = 0;
+
+      for (const fm of moverFollowUps) {
+        const tAfter = new Chess(fenSwap.join(' '));
+        tAfter.move(fm);
+        let sc = 0;
+        let reason = '';
+        if (tAfter.isCheckmate()) {
+          sc = 1000;
+          reason = `mengancam SKAKMAT langsung lewat ${PIECE_NAMES_ID[fm.piece]} ke ${fm.to} (${fm.san})`;
+        } else if (fm.captured) {
+          const capVal = PIECE_VALUES[fm.captured] || 1;
+          const myVal = PIECE_VALUES[fm.piece] || 1;
+          const isDefended = threatSim.isAttacked(fm.to, nextColor);
+          if (!isDefended || capVal > myVal) {
+            sc = capVal * 15 - (isDefended ? myVal * 8 : 0) + (fm.from === moveObj.to ? 10 : 0);
+            reason = `mengancam ${PIECE_NAMES_ID[fm.piece]} makan ${PIECE_NAMES_ID[fm.captured]} di ${fm.to} (${
+              !isDefended ? 'belum dijaga' : 'bernilai lebih tinggi'
+            })`;
+          }
+        }
+        if (sc > bestThreatScore) {
+          bestThreatScore = sc;
+          bestThreat = { mv: fm, reason, score: sc };
+        }
+      }
+
+      if (bestThreat && bestThreatScore >= 15) {
+        immediateThreats.push({
+          type: bestThreatScore >= 1000 ? 'mate' : 'capture',
+          move: bestThreat.mv,
+          text: `${moverSide} ${bestThreat.reason}`,
+          arrow: { from: bestThreat.mv.from, to: bestThreat.mv.to, color: 'red' },
+        });
+      }
+    } catch {
+      // Abaikan jika posisi simulasi tidak valid (misal raja sedang skak)
+    }
+  }
+
+  // --- B. JALUR BUKU GAMBIT (SANGAT AKURAT UNTUK PEMBUKAAN & GAMBIT) ---
+  const bookAhead = findBookLookahead(sanHistoryAfter, preferredGambitId, preferredLineId);
+  if (bookAhead && bookAhead.next1) {
+    const tmp1 = new Chess(fenAfter);
+    const mv1 = tmp1.move(bookAhead.next1.san);
+    if (mv1) {
+      const intro1 = buildPlainMoveIntro(mv1, tmp1);
+      let mv2 = null;
+      let intro2 = null;
+      if (bookAhead.next2) {
+        const tmp2 = new Chess(tmp1.fen());
+        mv2 = tmp2.move(bookAhead.next2.san);
+        if (mv2) intro2 = buildPlainMoveIntro(mv2, tmp2);
+      }
+
+      // Jika GM baru saja melangkah (sekarang giliran PEMAIN):
+      // - Antisipasi = ancaman GM saat ini + rencana lanjutan GM (mv2)
+      // - Cara mengatasi = langkah terbaik pemain sekarang (mv1)!
+      if (isGmMove) {
+        const threatPart = immediateThreats[0]
+          ? `Awas! ${immediateThreats[0].text}. `
+          : '';
+        const followPart = intro2
+          ? `Antisipasi berikutnya, ${intro2} (${mv2.san}) — ${bookAhead.next2.title}.`
+          : `Antisipasi ${moverSide} akan terus menekan titik lemah dan menguasai pusat papan.`;
+
+        const anticipationText = `${threatPart}${followPart}`;
+        const counterText = `Cara mengatasinya: Siapkan ${intro1} (${mv1.san}). ${bookAhead.next1.explanation}`;
+        const arrows = [{ from: mv1.from, to: mv1.to, color: 'green' }];
+        if (immediateThreats[0]?.arrow && immediateThreats[0].arrow.from !== immediateThreats[0].arrow.to) {
+          arrows.push(immediateThreats[0].arrow);
+        } else if (mv2) {
+          arrows.push({ from: mv2.from, to: mv2.to, color: 'red' });
+        }
+
+        return {
+          anticipationText,
+          counterText,
+          spokenShort: `Antisipasi lawan: ${
+            immediateThreats[0] ? immediateThreats[0].text : intro2 ? intro2 : `${moverSide} terus menekan pusat`
+          }. Cara mengatasinya, siapkan ${intro1}.`,
+          recommendedSan: mv1.san,
+          arrows,
+        };
+      }
+
+      // Jika PEMAIN baru saja melangkah (atau sedang Demo/Sandbox):
+      // - Antisipasi = langkah balasan terbaik lawan berikutnya (mv1)!
+      // - Cara mengatasi = langkah jawaban kita setelahnya (mv2)!
+      const anticipationText = `Antisipasi lawan (${nextSide}) kemungkinan besar akan membalas dengan ${intro1} (${mv1.san}) — tujuannya: ${bookAhead.next1.title}.`;
+      const counterText = intro2
+        ? `Cara mengatasinya: Jika lawan benar ke ${mv1.to}, langsung balas dengan ${intro2} (${mv2.san})! ${bookAhead.next2.explanation}`
+        : `Cara mengatasinya: Pertahankan koordinasi perwira, cepat rokade, dan jangan biarkan lawan mengambil alih inisiatif di pusat.`;
+
+      const arrows = [{ from: mv1.from, to: mv1.to, color: 'red' }];
+      if (mv2) arrows.push({ from: mv2.from, to: mv2.to, color: 'green' });
+
+      return {
+        anticipationText,
+        counterText,
+        spokenShort: `Antisipasi lawan bisa ${intro1}. ${
+          intro2 ? `Cara mengatasinya, balas dengan ${intro2}.` : 'Siapkan pertahanan pusat dan rokade aman.'
+        }`,
+        recommendedSan: mv2 ? mv2.san : mv1.san,
+        arrows,
+      };
+    }
+  }
+
+  // --- C. ANALISIS DINAMIS NYATA DI PAPAN (MIDDLEGAME / ENDGAME / DI LUAR BUKU) ---
+  // Pilih langkah terbaik/terancam untuk pihak yang sedang giliran (nextColor)
+  let bestReply = null;
+  if (engineBestReplySan) {
+    try {
+      const t = new Chess(fenAfter);
+      bestReply = t.move(engineBestReplySan);
+    } catch {
+      bestReply = null;
+    }
+  }
+
+  if (!bestReply) {
+    // Skor cepat heuristik untuk memilih langkah balasan paling logis
+    let bestSc = -9999;
+    for (const lm of legalMovesNext) {
+      let sc = 0;
+      const t = new Chess(fenAfter);
+      t.move(lm);
+      if (t.isCheckmate()) sc += 5000;
+      else if (t.isCheck()) sc += 45;
+
+      if (lm.captured) {
+        const capVal = PIECE_VALUES[lm.captured] || 1;
+        const myVal = PIECE_VALUES[lm.piece] || 1;
+        sc += capVal * 30 - myVal * 8;
+      }
+      if (lm.flags.includes('k') || lm.flags.includes('q')) sc += 55;
+      if (CENTER_SQUARES.has(lm.to)) sc += 22;
+      if ((lm.piece === 'n' || lm.piece === 'b') && (lm.from[1] === '1' || lm.from[1] === '8')) {
+        sc += 20;
+      }
+      // Bonus jika langkah ini menyelamatkan bidak yang sedang terancam!
+      if (immediateThreats[0]?.move && lm.from === immediateThreats[0].move.to) {
+        sc += 75;
+      }
+      // Bonus jika tidak pindah ke petak yang langsung dimakan bidak lebih murah
+      if (t.isAttacked(lm.to, moverColor) && !t.isAttacked(lm.to, nextColor)) {
+        sc -= (PIECE_VALUES[lm.piece] || 1) * 35;
+      }
+      if (sc > bestSc) {
+        bestSc = sc;
+        bestReply = lm;
+      }
+    }
+  }
+
+  const afterBestReply = new Chess(fenAfter);
+  const executedBestReply = bestReply ? afterBestReply.move(bestReply) : null;
+  const bestReplyIntro = executedBestReply
+    ? buildPlainMoveIntro(executedBestReply, afterBestReply)
+    : `${nextSide} memperkuat posisi`;
+
+  // Cari 1 ancaman balasan lawan SETELAH bestReply (untuk antisipasi 1 langkah ke depan!)
+  let followUpThreat = null;
+  if (executedBestReply && !afterBestReply.isGameOver()) {
+    const oppMoves = afterBestReply.moves({ verbose: true });
+    let topOppSc = -999;
+    for (const om of oppMoves) {
+      let sc = 0;
+      if (om.captured) sc += (PIECE_VALUES[om.captured] || 1) * 25 - (PIECE_VALUES[om.piece] || 1) * 6;
+      if (om.san.includes('+')) sc += 30;
+      if (CENTER_SQUARES.has(om.to)) sc += 15;
+      if (om.flags.includes('k') || om.flags.includes('q')) sc += 25;
+      if (sc > topOppSc) {
+        topOppSc = sc;
+        followUpThreat = om;
+      }
+    }
+  }
+
+  if (isGmMove) {
+    // Giliran PEMAIN sekarang -> jelaskan ancaman GM & cara pemain mengatasinya!
+    let anticipationText = '';
+    if (chessAfter.isCheck()) {
+      anticipationText = `Awas! ${moverSide} baru saja memberi SKAK ke Rajamu! Kamu WAJIB menyelamatkan Raja sekarang (geser Raja, tutup jalur skak, atau makan penyerangnya).`;
+    } else if (immediateThreats[0]) {
+      anticipationText = `Antisipasi bahaya langsung: ${immediateThreats[0].text}! Jangan abaikan ancaman ini di giliran sekarang.`;
+    } else if (followUpThreat) {
+      const fIntro = buildPlainMoveIntro(followUpThreat);
+      anticipationText = `Antisipasi langkah berikutnya: ${fIntro} (${followUpThreat.san}) untuk menambah tekanan di papan.`;
+    } else {
+      anticipationText = `Antisipasi ${moverSide} akan mengaktifkan perwira ke tengah papan dan mencari bidakmu yang tidak terjaga.`;
+    }
+
+    let counterReason = 'menjaga keseimbangan posisi dan memperkuat pertahananmu';
+    if (chessAfter.isCheck()) {
+      counterReason = 'langsung keluar dari ancaman skak dengan aman';
+    } else if (immediateThreats[0]?.move && executedBestReply?.from === immediateThreats[0].move.to) {
+      counterReason = `menyelamatkan ${PIECE_NAMES_ID[executedBestReply.piece]} dari ancaman makan lawan`;
+    } else if (executedBestReply?.captured) {
+      counterReason = `membalas tekanan dengan merebut ${PIECE_NAMES_ID[executedBestReply.captured]} di ${executedBestReply.to}`;
+    } else if (executedBestReply?.flags.includes('k') || executedBestReply?.flags.includes('q')) {
+      counterReason = 'langsung mengamankan Raja dan menyambungkan Benteng';
+    } else if (executedBestReply && CENTER_SQUARES.has(executedBestReply.to)) {
+      counterReason = `mempertahankan kendali petak pusat ${executedBestReply.to}`;
+    }
+
+    const counterText = executedBestReply
+      ? `Cara mengatasinya: Balas dengan ${bestReplyIntro} (${executedBestReply.san}) untuk ${counterReason}.`
+      : `Cara mengatasinya: Lindungi bidak yang terancam, kuasai pusat, dan amankan Rajamu.`;
+
+    const arrows = [];
+    if (immediateThreats[0]?.arrow && immediateThreats[0].arrow.from !== immediateThreats[0].arrow.to) {
+      arrows.push(immediateThreats[0].arrow);
+    } else if (followUpThreat) {
+      arrows.push({ from: followUpThreat.from, to: followUpThreat.to, color: 'red' });
+    }
+    if (executedBestReply) {
+      arrows.push({ from: executedBestReply.from, to: executedBestReply.to, color: 'green' });
+    }
+
+    return {
+      anticipationText,
+      counterText,
+      spokenShort: `Antisipasi lawan: ${
+        chessAfter.isCheck()
+          ? 'Rajamu sedang kena skak'
+          : immediateThreats[0]
+          ? immediateThreats[0].text
+          : followUpThreat
+          ? buildPlainMoveIntro(followUpThreat)
+          : `${moverSide} siap menekan pusat`
+      }. Cara mengatasinya, balas ${bestReplyIntro}.`,
+      recommendedSan: executedBestReply?.san || null,
+      arrows,
+    };
+  }
+
+  // Giliran LAWAN (misal setelah user melangkah di Sandbox / Penasihat / Demo):
+  const anticipationText = executedBestReply
+    ? `Antisipasi pergerakan ${nextSide} berikutnya: lawan kemungkinan membalas ${bestReplyIntro} (${executedBestReply.san}) untuk ${
+        executedBestReply.captured
+          ? `memakan ${PIECE_NAMES_ID[executedBestReply.captured]} di ${executedBestReply.to}`
+          : executedBestReply.san.includes('+')
+          ? 'memberi skak dan merebut tempo'
+          : 'menekan pusat dan mengaktifkan perwira'
+      }.`
+    : `Antisipasi ${nextSide} akan membalas mengembangkan perwira ke pusat.`;
+
+  const counterText = followUpThreat
+    ? `Cara mengatasinya: Jika lawan benar ke ${executedBestReply?.to || 'sana'}, siapkan balasan ${buildPlainMoveIntro(
+        followUpThreat
+      )} (${followUpThreat.san}) agar posisimu tetap aman dan aktif!`
+    : `Cara mengatasinya: Jaga semua bidak agar tidak tergantung, amankan Raja dengan rokade, dan cari serangan balik di pusat.`;
+
+  const arrows = [];
+  if (executedBestReply) arrows.push({ from: executedBestReply.from, to: executedBestReply.to, color: 'red' });
+  if (followUpThreat) arrows.push({ from: followUpThreat.from, to: followUpThreat.to, color: 'green' });
+
+  return {
+    anticipationText,
+    counterText,
+    spokenShort: `Antisipasi lawan bisa ${bestReplyIntro}. ${
+      followUpThreat ? `Cara mengatasinya, siapkan ${buildPlainMoveIntro(followUpThreat)}.` : 'Jaga bidak dan amankan Raja.'
+    }`,
+    recommendedSan: followUpThreat?.san || null,
+    arrows,
+  };
+}
+/**
  * Membangun kalimat super jelas ala pelatih pemula:
  * "Putih gerak Pion ke d4", "Hitam gerak Kuda makan f7 (Skak!)", "Putih gerak Rokade Pendek", dll.
  */
@@ -385,6 +737,14 @@ export function explainMove({
         : '';
 
     const purpose = `${plainIntro}. ${bookInfo.explanation}${extraGambitNote}`;
+    const anticipation = buildAnticipationGuide({
+      chessAfter,
+      moveObj,
+      sanHistoryAfter,
+      isGmMove,
+      preferredGambitId,
+      preferredLineId,
+    });
 
     return {
       headline: bookInfo.title || `${isGmMove ? 'Konter GM' : 'Langkah Buku'}: ${moveObj.san}`,
@@ -393,7 +753,10 @@ export function explainMove({
       san: moveObj.san,
       isGmMove,
       purpose,
-      spokenSummary: purpose,
+      anticipation,
+      spokenSummary: anticipation
+        ? `${purpose} ${anticipation.spokenShort}`
+        : purpose,
       gmLesson:
         bookInfo.gambit?.coreIdea ||
         (breakdown.phaseId === 'opening'
@@ -566,6 +929,14 @@ export function explainMove({
   }
 
   const purposeText = `${plainIntro}. Tujuannya untuk ${reasons.join(', serta ')}.`;
+  const anticipation = buildAnticipationGuide({
+    chessAfter,
+    moveObj,
+    sanHistoryAfter,
+    isGmMove,
+    preferredGambitId,
+    preferredLineId,
+  });
 
   return {
     headline,
@@ -574,7 +945,10 @@ export function explainMove({
     san: moveObj.san,
     isGmMove,
     purpose: purposeText,
-    spokenSummary: purposeText,
+    anticipation,
+    spokenSummary: anticipation
+      ? `${purposeText} ${anticipation.spokenShort}`
+      : purposeText,
     gmLesson,
     tactics: tactics.length > 0 ? tactics : [breakdown.phaseInfo.badge],
     arrows,

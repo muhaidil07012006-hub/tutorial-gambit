@@ -33,6 +33,7 @@ import { detectOpeningAndGambit, getBookCounterMove } from './engine/gambitDetec
 import { gmEngine } from './engine/engineClient.js';
 import {
   analyzePositionBreakdown,
+  buildAnticipationGuide,
   explainMove,
   gradePlayerMove,
   uciToSan,
@@ -426,7 +427,8 @@ export default function App() {
           voiceCoach.speak(`${userPrefix}${gambitAlert}${gmExplanation.spokenSummary || gmExplanation.purpose}`);
         }
 
-        // Hitung evaluasi posisi di latar belakang (non-blocking) agar Eval Bar & Pelindung Blunder akurat
+        // Hitung evaluasi posisi di latar belakang (non-blocking) agar Eval Bar, Pelindung Blunder,
+        // dan Antisipasi Middlegame/Endgame selalu akurat sesuai langkah #1 mesin GM!
         if (!afterChess.isGameOver()) {
           gmEngine
             .search(fenAfter, {
@@ -436,12 +438,41 @@ export default function App() {
             })
             .then((quickRes) => {
               if (gameSessionRef.current !== sessionId || !quickRes) return;
+              const bestSan = uciToSan(fenAfter, quickRes.engineBestMove);
               lastEvalBeforeUserRef.current = {
                 scoreCp: quickRes.scoreCp,
-                bestMoveSan: uciToSan(fenAfter, quickRes.engineBestMove),
+                bestMoveSan: bestSan,
                 bestMoveUci: quickRes.engineBestMove,
               };
               setEvalState({ scoreCp: quickRes.scoreCp, mateIn: quickRes.mateIn });
+
+              if (!bookMove && bestSan) {
+                const refined = buildAnticipationGuide({
+                  chessAfter: new Chess(fenAfter),
+                  moveObj: executed,
+                  sanHistoryAfter: nextSans,
+                  isGmMove: true,
+                  engineBestReplySan: bestSan,
+                });
+                if (refined) {
+                  setRecords((prev) =>
+                    prev.map((rec, idx) =>
+                      idx === prev.length - 1 && rec.fenAfter === fenAfter
+                        ? {
+                            ...rec,
+                            scoreCp: quickRes.scoreCp,
+                            mateIn: quickRes.mateIn,
+                            explanation: {
+                              ...rec.explanation,
+                              anticipation: refined,
+                              spokenSummary: `${rec.explanation.purpose} ${refined.spokenShort}`,
+                            },
+                          }
+                        : rec
+                    )
+                  );
+                }
+              }
             })
             .catch(() => {});
         }
@@ -1679,6 +1710,10 @@ export default function App() {
           playerColor={playerColor}
           isVoiceSpeaking={isVoiceSpeaking}
           onSpeakActiveExplanation={handleManualSpeakToggle}
+          onPreviewAnticipationArrows={(arrows) => {
+            setHintState(null);
+            setCustomArrows(arrows);
+          }}
         />
       </main>
       )}
