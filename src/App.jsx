@@ -98,7 +98,7 @@ export default function App() {
   const [blunderGuard, setBlunderGuard] = useState(true);
   const [soundOn, setSoundOn] = useState(true);
   const [voiceAuto, setVoiceAuto] = useState(true);
-  const [voiceRate, setVoiceRate] = useState(1.0);
+  const [voiceRate, setVoiceRate] = useState(1.05);
   const [isVoiceSpeaking, setIsVoiceSpeaking] = useState(false);
   const [boardTheme, setBoardTheme] = useState('walnut');
   const [showGuideModal, setShowGuideModal] = useState(false);
@@ -269,18 +269,18 @@ export default function App() {
     return voiceCoach.subscribe((st) => setIsVoiceSpeaking(st.speaking));
   }, []);
 
-  // Bacakan penjelasan langkah aktif (manual klik tombol Bacakan atau otomatis)
+  // Bacakan penjelasan langkah aktif secara instan (format "Putih gerak... / Hitam gerak...")
   const speakExplanation = useCallback((exp, force = false) => {
     if (!exp) {
       if (force) {
         voiceCoach.speak(
-          'Selamat datang di Grandmaster Gambit Academy! Gerakkan pion di papan, saya akan langsung mendeteksi gambitmu, mengkonternya, dan menjelaskan gunanya setiap langkah.',
+          'Selamat datang di Tutorial Gambit! Gerakkan bidak di papan, nanti saya langsung sebutkan langkah Putih dan Hitam beserta tujuannya.',
           true
         );
       }
       return;
     }
-    const text = `${exp.headline}. ${exp.purpose}`;
+    const text = exp.spokenSummary || exp.purpose || exp.headline;
     voiceCoach.speak(text, force);
   }, []);
 
@@ -324,9 +324,11 @@ export default function App() {
       let engineScoreCp = evalState.scoreCp;
       let engineMateIn = null;
 
-      // Jeda alami singkat agar pemula melihat respons GM dengan jelas
+      // Jeda super singkat untuk buku agar terasa instan tanpa delay!
       try {
-        await new Promise((res) => setTimeout(res, bookMove ? 360 : 120));
+        if (bookMove) {
+          await new Promise((res) => setTimeout(res, 90));
+        }
         if (gameSessionRef.current !== sessionId) return;
 
         if (bookMove) {
@@ -342,7 +344,7 @@ export default function App() {
           try {
             const res = await gmEngine.search(latestFen, {
               level: targetMode === 'practice' ? 'gm' : opts.level || aiLevel,
-              timeMs: (opts.level || aiLevel) === 'gm' ? 750 : 420,
+              timeMs: (opts.level || aiLevel) === 'gm' ? 480 : 280,
             });
             if (gameSessionRef.current !== sessionId) return;
             if (res?.bestMove) {
@@ -356,7 +358,6 @@ export default function App() {
               engineMateIn = res.mateIn;
             }
           } catch {
-            // Fallback legal move jika worker error
             const fallbackMoves = chess.moves({ verbose: true });
             if (fallbackMoves.length > 0) chosenMoveObj = chess.move(fallbackMoves[0]);
           }
@@ -374,31 +375,7 @@ export default function App() {
         const fenAfter = afterChess.fen();
         const nextSans = [...sanList, executed.san];
         const nextDetect = detectOpeningAndGambit(nextSans);
-
-        // Hitung evaluasi posisi setelah langkah GM (untuk Eval Bar & referensi grade langkah user berikutnya!)
-        let postEval = { scoreCp: engineScoreCp, mateIn: engineMateIn, bestMoveSan: null, bestMoveUci: null };
-        if (!afterChess.isGameOver()) {
-          try {
-            const quickRes = await gmEngine.search(fenAfter, {
-              level: 'master',
-              maxDepth: 5,
-              timeMs: 220,
-            });
-            if (gameSessionRef.current !== sessionId) return;
-            if (quickRes) {
-              postEval = {
-                scoreCp: quickRes.scoreCp,
-                mateIn: quickRes.mateIn,
-                bestMoveUci: quickRes.engineBestMove,
-                bestMoveSan: uciToSan(fenAfter, quickRes.engineBestMove),
-              };
-            }
-          } catch {
-            // Abaikan error eval cepat
-          }
-        } else if (afterChess.isCheckmate()) {
-          postEval.mateIn = afterChess.turn() === 'w' ? -1 : 1;
-        }
+        const prevDetect = detectOpeningAndGambit(sanList);
 
         const gmExplanation = explainMove({
           moveObj: executed,
@@ -412,6 +389,8 @@ export default function App() {
           gambitDetection: nextDetect,
         });
 
+        const initialMate = afterChess.isCheckmate() ? (afterChess.turn() === 'w' ? -1 : 1) : engineMateIn;
+
         const newRecord = {
           san: executed.san,
           from: executed.from,
@@ -420,27 +399,51 @@ export default function App() {
           fenBefore: latestFen,
           fenAfter,
           explanation: gmExplanation,
-          scoreCp: postEval.scoreCp,
-          mateIn: postEval.mateIn,
+          scoreCp: engineScoreCp,
+          mateIn: initialMate,
         };
 
         const updatedRecords = [...baseRecords, newRecord];
-        lastEvalBeforeUserRef.current = {
-          scoreCp: postEval.scoreCp,
-          bestMoveSan: postEval.bestMoveSan,
-          bestMoveUci: postEval.bestMoveUci,
-        };
 
+        // LANGSUNG tampilkan langkah, bunyikan papan, & BICARA INSTAN tanpa menunggu postEval!
         setRecords(updatedRecords);
         setActivePlyIndex(updatedRecords.length);
-        setEvalState({ scoreCp: postEval.scoreCp, mateIn: postEval.mateIn });
+        setEvalState({ scoreCp: engineScoreCp, mateIn: initialMate });
         playMoveSound(executed, afterChess);
+
         if (voiceAuto) {
-          const gambitAlert =
-            nextDetect?.gambit && !detectOpeningAndGambit(sanList)?.gambit
-              ? `Gambit terdeteksi: ${nextDetect.gambit.name}! `
+          const lastUserRec = baseRecords[baseRecords.length - 1];
+          const userPrefix =
+            lastUserRec && !lastUserRec.explanation?.isGmMove && lastUserRec.explanation?.plainIntro
+              ? `${lastUserRec.explanation.plainIntro}. `
               : '';
-          voiceCoach.speak(`${gambitAlert}${gmExplanation.headline}. ${gmExplanation.purpose}`);
+          const gambitAlert =
+            nextDetect?.gambit && !prevDetect?.gambit
+              ? `Gambit ${nextDetect.gambit.name} aktif! `
+              : prevDetect?.gambit && baseRecords.length === prevDetect.gambit.triggerMoves.length
+              ? `Gambit ${prevDetect.gambit.name} terdeteksi! `
+              : '';
+          voiceCoach.speak(`${userPrefix}${gambitAlert}${gmExplanation.spokenSummary || gmExplanation.purpose}`);
+        }
+
+        // Hitung evaluasi posisi di latar belakang (non-blocking) agar Eval Bar & Pelindung Blunder akurat
+        if (!afterChess.isGameOver()) {
+          gmEngine
+            .search(fenAfter, {
+              level: 'master',
+              maxDepth: 5,
+              timeMs: 180,
+            })
+            .then((quickRes) => {
+              if (gameSessionRef.current !== sessionId || !quickRes) return;
+              lastEvalBeforeUserRef.current = {
+                scoreCp: quickRes.scoreCp,
+                bestMoveSan: uciToSan(fenAfter, quickRes.engineBestMove),
+                bestMoveUci: quickRes.engineBestMove,
+              };
+              setEvalState({ scoreCp: quickRes.scoreCp, mateIn: quickRes.mateIn });
+            })
+            .catch(() => {});
         }
       } finally {
         if (gameSessionRef.current === sessionId) {
@@ -632,25 +635,6 @@ export default function App() {
         if (mode === 'demo') setIsDemoBranched(true);
         playMoveSound(executed, chess);
 
-        let scoreAfterCp = evalState.scoreCp;
-        let mateAfter = null;
-        if (!chess.isGameOver()) {
-          try {
-            const checkRes = await gmEngine.search(fenAfter, {
-              level: 'master',
-              maxDepth: 5,
-              timeMs: 220,
-            });
-            if (gameSessionRef.current !== sessionId) return;
-            if (checkRes) {
-              scoreAfterCp = checkRes.scoreCp;
-              mateAfter = checkRes.mateIn;
-            }
-          } catch {
-            // keep previous score
-          }
-        }
-
         const customExp = explainMove({
           moveObj: executed,
           fenBefore,
@@ -670,16 +654,31 @@ export default function App() {
           fenBefore,
           fenAfter,
           explanation: customExp,
-          scoreCp: scoreAfterCp,
-          mateIn: mateAfter,
+          scoreCp: evalState.scoreCp,
+          mateIn: null,
         };
 
         const updated = [...baseRecords, newRecord];
         setRecords(updated);
         setActivePlyIndex(updated.length);
-        setEvalState({ scoreCp: scoreAfterCp, mateIn: mateAfter });
+
+        // Suara langsung bunyi INSTAN tanpa menunggu kalkulasi eval!
         if (voiceAuto) {
-          voiceCoach.speak(`${customExp.headline}. ${customExp.purpose}`);
+          voiceCoach.speak(customExp.spokenSummary || customExp.purpose);
+        }
+
+        if (!chess.isGameOver()) {
+          gmEngine
+            .search(fenAfter, {
+              level: 'master',
+              maxDepth: 5,
+              timeMs: 180,
+            })
+            .then((checkRes) => {
+              if (gameSessionRef.current !== sessionId || !checkRes) return;
+              setEvalState({ scoreCp: checkRes.scoreCp, mateIn: checkRes.mateIn });
+            })
+            .catch(() => {});
         }
         return;
       }
@@ -728,7 +727,7 @@ export default function App() {
         }
       }
 
-      // Evaluasi cepat kualitas langkah user
+      // Evaluasi cepat kualitas langkah user (ringan agar respons GM tidak telat!)
       const prevEval = lastEvalBeforeUserRef.current;
       let scoreAfterCp = prevEval.scoreCp;
       let mateAfter = null;
@@ -739,9 +738,9 @@ export default function App() {
       } else if (!isBookMove && !chess.isGameOver()) {
         try {
           const checkRes = await gmEngine.search(fenAfter, {
-            level: 'master',
-            maxDepth: 5,
-            timeMs: 180,
+            level: 'club',
+            maxDepth: 4,
+            timeMs: 95,
           });
           if (gameSessionRef.current !== sessionId) return;
           if (checkRes) {
@@ -808,8 +807,11 @@ export default function App() {
         });
       }
 
-      // Langsung panggil Grandmaster untuk MENGKONTER langkah user!
-      if (!chess.isGameOver()) {
+      // Jika user langsung skakmat/game over, langsung bacakan kemenangannya
+      if (chess.isGameOver()) {
+        if (voiceAuto) voiceCoach.speak(userExplanation.spokenSummary || userExplanation.purpose);
+      } else {
+        // Langsung panggil Grandmaster untuk MENGKONTER langkah user (tanpa menunggu eval lambat!)
         triggerGmTurn(updatedRecords, mode, {
           gambitId: selectedGambit.id,
           lineId: selectedLine.id,
@@ -1097,10 +1099,10 @@ export default function App() {
             type="button"
             className={`icon-pill-btn ${voiceAuto ? 'active' : ''}`}
             onClick={() => setVoiceAuto((v) => !v)}
-            title="Suara Cowok Natural Ardi (Neural Indonesia)"
+            title="Suara Pelatih Cewek Bahasa Indonesia (Instan Tanpa Delay)"
           >
             {voiceAuto ? <Mic size={15} /> : <MicOff size={15} />}
-            Suara Ardi: {voiceAuto ? 'ON' : 'OFF'}
+            Suara Cewek: {voiceAuto ? 'ON' : 'OFF'}
           </button>
           <button
             type="button"
@@ -1220,9 +1222,9 @@ export default function App() {
                   <div className="control-label">Kecepatan Suara Pelatih</div>
                   <div className="segmented-row" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
                     {[
-                      { val: 0.85, label: 'Pelan' },
-                      { val: 1.0, label: 'Normal' },
-                      { val: 1.15, label: 'Cepat' },
+                      { val: 0.9, label: 'Pelan' },
+                      { val: 1.05, label: 'Normal' },
+                      { val: 1.2, label: 'Cepat' },
                     ].map((sp) => (
                       <button
                         key={sp.val}

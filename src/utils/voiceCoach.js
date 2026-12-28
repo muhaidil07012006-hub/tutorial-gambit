@@ -1,7 +1,5 @@
-// Pelatih Suara Cowok Natural Bahasa Indonesia
-// - Di laptop/lokal (localhost / 127.0.0.1): memakai Microsoft Neural Male id-ID-ArdiNeural via /api/tts.
-// - Di GitHub Pages / HP Android (saat laptop mati): langsung memakai suara Bahasa Indonesia perangkat
-//   (Google Bahasa Indonesia / Ardi) tanpa spam error 404!
+// Pelatih Suara Cewek Bahasa Indonesia — INSTAN TANPA DELAY (Zero-Latency Web Speech API)
+// Langsung berbicara <30ms begitu bidak digerakkan, jalan mulus di Laptop & HP Android (GitHub Pages)!
 
 const PIECE_SPOKEN = {
   K: 'Raja',
@@ -19,10 +17,10 @@ export function sanToSpokenIndonesian(token) {
   clean = clean.replace(/[+#!?]+/g, '');
 
   if (clean === 'O-O-O' || clean === '0-0-0') {
-    return 'Rokade panjang' + (isMate ? ', skakmat' : isCheck ? ', skak' : '');
+    return 'rokade panjang' + (isMate ? ', skakmat' : isCheck ? ', skak' : '');
   }
   if (clean === 'O-O' || clean === '0-0') {
-    return 'Rokade pendek' + (isMate ? ', skakmat' : isCheck ? ', skak' : '');
+    return 'rokade pendek' + (isMate ? ', skakmat' : isCheck ? ', skak' : '');
   }
 
   let promoPart = '';
@@ -76,23 +74,49 @@ export function formatTextForSpeech(text) {
   return out;
 }
 
-function isLikelyLocalDevServer() {
-  if (typeof window === 'undefined') return false;
-  const host = window.location.hostname;
-  return host === '127.0.0.1' || host === 'localhost';
-}
-
 class VoiceCoachEngine {
   constructor() {
     this.enabled = true;
-    this.rate = 1.0;
+    this.rate = 1.05; // Sedikit lebih lincah agar tidak terasa lambat
     this.speaking = false;
     this.listeners = new Set();
-    this.currentAudio = null;
-    this.abortCtrl = null;
-    this.clientAudioCache = new Map();
+    this.cachedFemaleVoice = null;
     this.speakToken = 0;
-    this.neuralAvailable = isLikelyLocalDevServer();
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      this.pickFemaleVoice();
+      window.speechSynthesis.onvoiceschanged = () => {
+        this.pickFemaleVoice();
+      };
+    }
+  }
+
+  isSupported() {
+    return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  }
+
+  pickFemaleVoice() {
+    if (!this.isSupported()) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (voices.length === 0) return null;
+
+    const idVoices = voices.filter(
+      (v) => v.lang && (v.lang.toLowerCase().startsWith('id') || /indonesia/i.test(v.name))
+    );
+
+    if (idVoices.length > 0) {
+      // Prioritaskan suara CEWEK Indonesia terbaik (Gadis Natural, Google Bahasa Indonesia, Damayanti, Female)
+      const femaleId =
+        idVoices.find((v) => /gadis|damayanti|google bahasa indonesia|female|wanita|id-id-x-idf|id-id-x-dfe/i.test(v.name)) ||
+        idVoices.find((v) => !/ardi|andika|male|pria/i.test(v.name)) ||
+        idVoices[0];
+      this.cachedFemaleVoice = femaleId;
+      return femaleId;
+    }
+
+    const msVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('ms'));
+    this.cachedFemaleVoice = msVoice || voices[0];
+    return this.cachedFemaleVoice;
   }
 
   subscribe(fn) {
@@ -117,30 +141,13 @@ class VoiceCoachEngine {
   }
 
   setRate(val) {
-    this.rate = Math.max(0.8, Math.min(1.25, Number(val) || 1.0));
+    this.rate = Math.max(0.85, Math.min(1.3, Number(val) || 1.05));
     this.notify();
   }
 
   stop() {
     this.speakToken++;
-    if (this.abortCtrl) {
-      try {
-        this.abortCtrl.abort();
-      } catch {
-        // ignore
-      }
-      this.abortCtrl = null;
-    }
-    if (this.currentAudio) {
-      try {
-        this.currentAudio.pause();
-        this.currentAudio.currentTime = 0;
-      } catch {
-        // ignore
-      }
-      this.currentAudio = null;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    if (this.isSupported()) {
       try {
         window.speechSynthesis.cancel();
       } catch {
@@ -151,27 +158,28 @@ class VoiceCoachEngine {
     this.notify();
   }
 
-  fallbackBrowserSpeak(spoken, token) {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (token !== this.speakToken) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(spoken);
-      const voices = window.speechSynthesis.getVoices() || [];
-      const idVoices = voices.filter(
-        (v) => v.lang && (v.lang.toLowerCase().startsWith('id') || /indonesia/i.test(v.name))
-      );
-      const maleId =
-        idVoices.find((v) => /ardi|andika|male|pria|id-id-x-idc|id-id-x-idd/i.test(v.name)) ||
-        idVoices.find((v) => !/gadis|female|wanita/i.test(v.name)) ||
-        idVoices[0] ||
-        voices[0];
+  /**
+   * Langsung berbicara instan (<30ms, tanpa delay jaringan!) memakai suara cewek Indonesia.
+   */
+  speak(rawText, force = false) {
+    if (!this.isSupported()) return false;
+    if (!force && !this.enabled) return false;
+    const spoken = formatTextForSpeech(rawText);
+    if (!spoken) return false;
 
-      if (maleId) utter.voice = maleId;
-      utter.lang = 'id-ID';
+    try {
+      this.speakToken++;
+      const token = this.speakToken;
+      window.speechSynthesis.cancel();
+
+      const utter = new SpeechSynthesisUtterance(spoken);
+      const voice = this.cachedFemaleVoice || this.pickFemaleVoice();
+      if (voice) utter.voice = voice;
+      utter.lang = voice?.lang || 'id-ID';
       utter.rate = this.rate;
-      // Nada hangat cowok jika suara perangkat bukan suara Ardi bawaan
-      utter.pitch = maleId && /ardi|andika|male/i.test(maleId.name) ? 0.96 : 0.84;
+      // Nada cewek natural & cerah (jika voice sistem kebetulan cowok, naikkan pitch sedikit)
+      const isMaleFallback = voice && /ardi|andika|male|pria/i.test(voice.name);
+      utter.pitch = isMaleFallback ? 1.28 : 1.06;
 
       utter.onstart = () => {
         if (token === this.speakToken) {
@@ -191,100 +199,13 @@ class VoiceCoachEngine {
           this.notify();
         }
       };
+
       window.speechSynthesis.speak(utter);
+      return true;
     } catch {
       this.speaking = false;
       this.notify();
-    }
-  }
-
-  async speak(rawText, force = false) {
-    if (typeof window === 'undefined') return false;
-    if (!force && !this.enabled) return false;
-    const spoken = formatTextForSpeech(rawText);
-    if (!spoken) return false;
-
-    this.stop();
-    const token = this.speakToken;
-
-    // Jika di GitHub Pages / hosting statis (laptop mati), langsung pakai suara Bahasa Indonesia perangkat
-    if (!this.neuralAvailable) {
-      this.fallbackBrowserSpeak(spoken, token);
-      return true;
-    }
-
-    const cacheKey = `${this.rate}|${spoken}`;
-    const playUrl = (url) => {
-      if (token !== this.speakToken) return;
-      const audio = new Audio(url);
-      this.currentAudio = audio;
-      audio.onplay = () => {
-        if (token === this.speakToken) {
-          this.speaking = true;
-          this.notify();
-        }
-      };
-      audio.onended = () => {
-        if (token === this.speakToken) {
-          this.speaking = false;
-          this.currentAudio = null;
-          this.notify();
-        }
-      };
-      audio.onerror = () => {
-        if (token === this.speakToken) {
-          this.speaking = false;
-          this.currentAudio = null;
-          this.notify();
-        }
-      };
-      audio.play().catch(() => {
-        if (token === this.speakToken) {
-          this.speaking = false;
-          this.currentAudio = null;
-          this.notify();
-        }
-      });
-    };
-
-    if (this.clientAudioCache.has(cacheKey)) {
-      playUrl(this.clientAudioCache.get(cacheKey));
-      return true;
-    }
-
-    const ctrl = new AbortController();
-    this.abortCtrl = ctrl;
-
-    try {
-      const resp = await fetch('/api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: spoken, rate: this.rate }),
-        signal: ctrl.signal,
-      });
-
-      if (!resp.ok) {
-        if (resp.status === 404 || resp.status === 405) {
-          this.neuralAvailable = false;
-        }
-        throw new Error('Neural TTS unavailable');
-      }
-      const blob = await resp.blob();
-      if (token !== this.speakToken) return false;
-
-      const objectUrl = URL.createObjectURL(blob);
-      if (this.clientAudioCache.size > 80) {
-        const oldestKey = this.clientAudioCache.keys().next().value;
-        URL.revokeObjectURL(this.clientAudioCache.get(oldestKey));
-        this.clientAudioCache.delete(oldestKey);
-      }
-      this.clientAudioCache.set(cacheKey, objectUrl);
-      playUrl(objectUrl);
-      return true;
-    } catch (err) {
-      if (err?.name === 'AbortError' || token !== this.speakToken) return false;
-      this.fallbackBrowserSpeak(spoken, token);
-      return true;
+      return false;
     }
   }
 }

@@ -290,6 +290,37 @@ export function gradePlayerMove({
 }
 
 /**
+ * Membangun kalimat super jelas ala pelatih pemula:
+ * "Putih gerak Pion ke d4", "Hitam gerak Kuda makan f7 (Skak!)", "Putih gerak Rokade Pendek", dll.
+ */
+export function buildPlainMoveIntro(moveObj, chessAfter = null) {
+  const sideLabel = moveObj.color === 'w' ? 'Putih' : 'Hitam';
+  const pieceName = PIECE_NAMES_ID[moveObj.piece] || 'Bidak';
+  let core = '';
+
+  if (moveObj.flags && moveObj.flags.includes('k')) {
+    core = `${sideLabel} gerak Rokade Pendek`;
+  } else if (moveObj.flags && moveObj.flags.includes('q')) {
+    core = `${sideLabel} gerak Rokade Panjang`;
+  } else if (moveObj.captured) {
+    const capName = PIECE_NAMES_ID[moveObj.captured] || 'bidak';
+    core = `${sideLabel} gerak ${pieceName} makan ${capName} di ${moveObj.to}`;
+  } else {
+    core = `${sideLabel} gerak ${pieceName} ke ${moveObj.to}`;
+  }
+
+  if (moveObj.promotion) {
+    const promoName = PIECE_NAMES_ID[moveObj.promotion] || 'Menteri';
+    core += ` promosi jadi ${promoName}`;
+  }
+
+  if (chessAfter?.isCheckmate()) core += ' (SKAKMAT!)';
+  else if (chessAfter?.isCheck()) core += ' (Skak!)';
+
+  return core;
+}
+
+/**
  * Menghasilkan penjelasan Grandmaster lengkap dalam bahasa Indonesia untuk SETIAP langkah
  * (baik langkah GM saat mengkonter maupun langkah pemain).
  */
@@ -309,7 +340,8 @@ export function explainMove({
   const breakdown = analyzePositionBreakdown(chessAfter);
   const moverLabel = moveObj.color === 'w' ? 'Putih' : 'Hitam';
   const pieceName = PIECE_NAMES_ID[moveObj.piece] || 'Perwira';
-  const moveLabel = `${pieceName} ${moverLabel} ${moveObj.from} → ${moveObj.to} (${moveObj.san})`;
+  const plainIntro = buildPlainMoveIntro(moveObj, chessAfter);
+  const moveLabel = `${plainIntro} (${moveObj.san})`;
 
   // 1. Cek jika ada penjelasan buku kurasi (dari Gambit Book / Opening Book)
   const bookInfo =
@@ -321,12 +353,15 @@ export function explainMove({
 
   if (chessAfter.isCheckmate()) {
     tactics.push('SKAKMAT!');
+    const purpose = `${plainIntro}. Mengunci semua petak kabur Raja lawan dan langsung mengakhiri permainan dengan SKAKMAT!`;
     return {
       headline: isGmMove ? `Skakmat oleh Grandmaster (${moveObj.san})` : `SKAKMAT! Kamu Menang (${moveObj.san})`,
       moveLabel,
+      plainIntro,
       san: moveObj.san,
       isGmMove,
-      purpose: `Gunanya langkah ini: mengunci seluruh petak kabur Raja lawan dan langsung mengakhiri permainan dengan SKAKMAT!`,
+      purpose,
+      spokenSummary: purpose,
       gmLesson: isGmMove
         ? 'Evaluasi kembali fase pembukaan/tengah tadi untuk melihat di mana pertahanan Raja mulai terbuka.'
         : 'Luar biasa! Kamu berhasil menyelesaikan permainan sampai tuntas dengan skakmat!',
@@ -346,15 +381,19 @@ export function explainMove({
 
     const extraGambitNote =
       bookInfo.isGambitTriggerStep && bookInfo.gambit
-        ? ` Gambit terdeteksi: ${bookInfo.gambit.name} (${bookInfo.gambit.indonesianName})!`
+        ? ` Gambit terdeteksi: ${bookInfo.gambit.name}!`
         : '';
+
+    const purpose = `${plainIntro}. ${bookInfo.explanation}${extraGambitNote}`;
 
     return {
       headline: bookInfo.title || `${isGmMove ? 'Konter GM' : 'Langkah Buku'}: ${moveObj.san}`,
       moveLabel,
+      plainIntro,
       san: moveObj.san,
       isGmMove,
-      purpose: `Gunanya langkah ini: ${bookInfo.explanation}${extraGambitNote}`,
+      purpose,
+      spokenSummary: purpose,
       gmLesson:
         bookInfo.gambit?.coreIdea ||
         (breakdown.phaseId === 'opening'
@@ -526,14 +565,16 @@ export function explainMove({
     }
   }
 
-  const purposeText = `Gunanya langkah ini: ${reasons.join(', serta ')}.`;
+  const purposeText = `${plainIntro}. Tujuannya untuk ${reasons.join(', serta ')}.`;
 
   return {
     headline,
     moveLabel,
+    plainIntro,
     san: moveObj.san,
     isGmMove,
     purpose: purposeText,
+    spokenSummary: purposeText,
     gmLesson,
     tactics: tactics.length > 0 ? tactics : [breakdown.phaseInfo.badge],
     arrows,

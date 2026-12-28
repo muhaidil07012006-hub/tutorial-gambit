@@ -32,7 +32,7 @@ function neuralTtsPlugin() {
 
           const pct = Math.round((rateNum - 1.0) * 100);
           const rateStr = `${pct >= 0 ? '+' : ''}${pct}%`;
-          const voiceName = 'id-ID-ArdiNeural';
+          const voiceName = 'id-ID-GadisNeural';
           const cacheKey = `${voiceName}|${rateStr}|${text}`;
 
           if (ttsCache.has(cacheKey)) {
@@ -48,7 +48,7 @@ function neuralTtsPlugin() {
             await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
             const { audioStream } = tts.toStream(text, {
               rate: rateStr,
-              pitch: '-4Hz',
+              pitch: '+0Hz',
             });
             const audioChunks = [];
             for await (const c of audioStream) audioChunks.push(c);

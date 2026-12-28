@@ -292,7 +292,7 @@ export function StrategyAdvisor({
       soundEngine.playMove();
 
       if (voiceAutoEnabled) {
-        voiceCoach.speak(`${exp.headline}. ${exp.purpose}`);
+        voiceCoach.speak(exp.spokenSummary || exp.purpose);
       }
     },
     [fen, sanHistory, voiceAutoEnabled]
@@ -343,7 +343,7 @@ export function StrategyAdvisor({
       return;
     }
     if (lastMoveInfo) {
-      voiceCoach.speak(`${lastMoveInfo.headline}. ${lastMoveInfo.purpose}`, true);
+      voiceCoach.speak(lastMoveInfo.spokenSummary || lastMoveInfo.purpose, true);
     } else if (activeScenario) {
       voiceCoach.speak(`${activeScenario.strategyHeadline} ${activeScenario.strategyDetail}`, true);
     } else if (detection.gambit) {
